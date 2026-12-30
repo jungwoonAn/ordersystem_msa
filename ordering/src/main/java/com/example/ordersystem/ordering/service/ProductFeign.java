@@ -14,6 +14,6 @@ public interface ProductFeign {
                               @RequestHeader("X-User-Id") String userId);
 
     // product 재고 감소 (put)요청
-    @PutMapping("/product/updatestocks")
+    @PutMapping("/product/updatestock")
     void updateProductStock(@RequestBody ProductUpdateStockDto productUpdateStockDto);
 }
