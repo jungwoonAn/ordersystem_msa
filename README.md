@@ -9,7 +9,7 @@ Spring Cloud로 주문 시스템의 MSA(Microservice Architecture) 환경을 단
 | Step | 주제 | 핵심 내용 | 상태 |
 |---|---|---|---|
 | 1 | MSA 기본 구성 | Eureka, API Gateway, 서비스 분리, `RestTemplate` 동기 요청 | ✅ 완료 |
-| 2 | 선언적 HTTP 클라이언트 | `RestTemplate` → `FeignClient` 동기 요청 | ⬜ 예정 |
+| 2 | 선언적 HTTP 클라이언트 | `RestTemplate` → `FeignClient` 동기 요청 | ✅ 완료 |
 | 3 | 이벤트 기반 통신 | Kafka를 활용한 재고 비동기 처리 | ⬜ 예정 |
 | 4 | 설정 중앙화 | Config Server, Spring Cloud Bus를 통한 yml 실시간 갱신 | ⬜ 예정 |
 | 5 | 장애 대응 | Circuit Breaker 적용 | ⬜ 예정 |
@@ -18,7 +18,7 @@ Spring Cloud로 주문 시스템의 MSA(Microservice Architecture) 환경을 단
 
 - Java 17
 - Spring Boot 3.4.2
-- Spring Cloud 2024.0.1 (Netflix Eureka, Spring Cloud Gateway)
+- Spring Cloud 2024.0.1 (Netflix Eureka, Spring Cloud Gateway, OpenFeign)
 - Spring Data JPA, MySQL
 - Redis (Refresh Token 저장)
 - JWT (jjwt 0.11.5)
@@ -27,6 +27,8 @@ Spring Cloud로 주문 시스템의 MSA(Microservice Architecture) 환경을 단
 ---
 
 ## Step 1. Eureka + API Gateway + RestTemplate
+
+> Step 1 시점의 코드: [`61ada51`](https://github.com/jungwoonAn/ordersystem_msa/tree/61ada51). 실행 방법과 API는 이후 Step에도 동일하게 적용됩니다.
 
 ### 아키텍처
 
@@ -175,12 +177,71 @@ curl http://localhost:8080/product-service/product/1 \
 
 ---
 
-## Step 2 ~ 5 (예정)
+## Step 2. FeignClient
 
-### Step 2. FeignClient
+`ordering-service`에서 `product-service`를 호출하는 방식을 `RestTemplate`에서 OpenFeign으로 바꿨습니다. 호출은 여전히 **동기 방식**이며, 아키텍처·실행 방법·외부 API는 Step 1과 같습니다.
 
-- `ordering-service`의 `RestTemplate` 호출을 `FeignClient` 인터페이스로 교체
-- 서비스명 기반 호출과 로드밸런싱 유지
+### 변경 사항
+
+| 파일 | 변경 내용 |
+|---|---|
+| `ordering/build.gradle` | `spring-cloud-starter-openfeign` 의존성 추가 |
+| `OrderingApplication.java` | `@EnableFeignClients` 추가 |
+| `ProductFeign.java` (신규) | `product-service` 호출용 인터페이스 |
+| `OrderingService.java` | `orderFeignKafkaCreate()` 추가 |
+| `OrderingController.java` | 주문 생성 시 `orderFeignKafkaCreate()` 호출 |
+| `ProductController.java` | 상품 상세 조회에 `X-User-Id` 헤더 필수 |
+
+> `orderFeignKafkaCreate()`는 Step 3의 Kafka 적용을 염두에 둔 이름이며, 현재는 Kafka를 사용하지 않습니다.
+> 기존 `RestTemplate` 방식의 `orderCreate()`는 비교용으로 남아 있습니다.
+
+### FeignClient 선언
+
+```java
+// name: eureka에 등록된 호출할 서비스의 이름
+@FeignClient(name = "product-service")
+public interface ProductFeign {
+
+    @GetMapping("/product/{productId}")
+    ProductDto getProductById(@PathVariable Long productId,
+                              @RequestHeader("X-User-Id") String userId);
+
+    @PutMapping("/product/updatestock")
+    void updateProductStock(@RequestBody ProductUpdateStockDto productUpdateStockDto);
+}
+```
+
+### RestTemplate과 비교
+
+| 구분 | RestTemplate (Step 1) | FeignClient (Step 2) |
+|---|---|---|
+| 호출 방식 | URL 문자열을 조립해 `exchange()` 호출 | 인터페이스 메서드 호출 |
+| 헤더·본문 | `HttpHeaders`, `HttpEntity` 직접 생성 | 어노테이션으로 선언 |
+| 응답 처리 | `ResponseEntity`에서 본문 추출 | 반환 타입으로 바로 매핑 |
+| 로드밸런싱 | `@LoadBalanced` 필요 | 서비스명(`name`) 지정으로 자동 적용 |
+
+```java
+// 재고 조회: Step 1
+HttpHeaders httpHeaders = new HttpHeaders();
+httpHeaders.set("X-User-Id", userId);
+HttpEntity<String> httpEntity = new HttpEntity<>(httpHeaders);
+ProductDto productDto = restTemplate.exchange(
+        "http://product-service/product/" + orderDto.getProductId(),
+        HttpMethod.GET, httpEntity, ProductDto.class).getBody();
+
+// 재고 조회: Step 2
+ProductDto productDto = productFeign.getProductById(orderDto.getProductId(), userId);
+```
+
+### Step 2의 한계와 다음 과제
+
+- 주문 요청이 여전히 `product-service`의 응답을 기다립니다. → **Step 3 Kafka**
+- 재고 차감 후 주문 저장에 실패해도 차감된 재고는 복구되지 않습니다. → **Step 3에서 보상 처리 검토**
+- `product-service`의 오류나 지연이 주문 서비스로 전파됩니다. `FeignException`을 따로 처리하지 않아 호출이 실패하면 500 응답이 반환됩니다. → **Step 5 Circuit Breaker**
+
+---
+
+## Step 3 ~ 5 (예정)
 
 ### Step 3. Kafka 비동기 재고 처리
 
