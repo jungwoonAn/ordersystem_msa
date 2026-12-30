@@ -16,14 +16,16 @@ import org.springframework.web.client.RestTemplate;
 public class OrderingService {
     private final OrderingRepository orderingRepository;
     private final RestTemplate restTemplate;
+    private final ProductFeign productFeign;
 
-    public OrderingService(OrderingRepository orderingRepository, RestTemplate restTemplate) {
+    public OrderingService(OrderingRepository orderingRepository, RestTemplate restTemplate, ProductFeign productFeign) {
         this.orderingRepository = orderingRepository;
         this.restTemplate = restTemplate;
+        this.productFeign = productFeign;
     }
 
     public Ordering orderCreate(OrderCreateDto orderDto, String userId){
-        // product 재고 조회 (get)요청
+        // product 조회 (get)요청
         String productGetUrl = "http://product-service/product/" + orderDto.getProductId();
 
         HttpHeaders httpHeaders = new HttpHeaders();
@@ -32,6 +34,7 @@ public class OrderingService {
 
         ResponseEntity<ProductDto> response = restTemplate.exchange(productGetUrl, HttpMethod.GET, httpEntity, ProductDto.class);
         ProductDto productDto = response.getBody();
+
         int quantity = orderDto.getProductCount();
         if(productDto.getStockQuantity() < quantity){
             throw new IllegalArgumentException("재고 부족");
@@ -53,6 +56,29 @@ public class OrderingService {
 
             restTemplate.exchange(productPutUrl, HttpMethod.PUT, updateEntity, Void.class);
 
+        }
+        Ordering ordering = Ordering.builder()
+                .memberId(Long.parseLong(userId))
+                .productId(orderDto.getProductId())
+                .quantity(orderDto.getProductCount())
+                .build();
+        orderingRepository.save(ordering);
+        return  ordering;
+    }
+
+    public Ordering orderFeignKafkaCreate(OrderCreateDto orderDto, String userId){
+        // product 조회 (get)요청
+        ProductDto productDto = productFeign.getProductById(orderDto.getProductId(), userId);
+
+        int quantity = orderDto.getProductCount();
+        if(productDto.getStockQuantity() < quantity){
+            throw new IllegalArgumentException("재고 부족");
+        }else {
+            // product 재고 감소 (put)요청
+            productFeign.updateProductStock(ProductUpdateStockDto.builder()
+                    .productId(orderDto.getProductId())
+                    .productQnantity(orderDto.getProductCount())
+                    .build());
         }
         Ordering ordering = Ordering.builder()
                 .memberId(Long.parseLong(userId))
